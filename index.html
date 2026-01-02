@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Max Robot</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body { background-color: black; margin: 0; overflow: hidden; }
+        @keyframes blink { 0%, 90%, 100% { height: 0%; } 95% { height: 65%; } }
+        @keyframes voice { from { height: 10%; opacity: 0.3; } to { height: 85%; opacity: 1; } }
+        .animate-voice { animation: voice 0.4s ease-in-out infinite alternate; }
+        .animate-blink { animation: blink 4s infinite; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+        // Importamos los iconos de Lucide
+        const { Smartphone, Search, Sparkles, Brain, Mic, MicOff, Key, Save, Play, Trash2 } = lucide;
+
+        function App() {
+            const [apiKey, setApiKey] = useState(localStorage.getItem('max_api_key') || "");
+            const [showSetup, setShowSetup] = useState(!localStorage.getItem('max_api_key'));
+            const [status, setStatus] = useState('sleeping'); 
+            const [emotion, setEmotion] = useState('normal'); 
+            const [isInitialized, setIsInitialized] = useState(false);
+            
+            const recognitionRef = useRef(null);
+            const synthRef = useRef(window.speechSynthesis);
+            const isSpeakingRef = useRef(false);
+            const watchdogRef = useRef(null);
+
+            const startListening = () => {
+                if (isSpeakingRef.current || showSetup || !isInitialized) return;
+                try {
+                    if (recognitionRef.current) {
+                        recognitionRef.current.start();
+                        setStatus('listening');
+                    }
+                } catch (e) {}
+            };
+
+            useEffect(() => {
+                const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (SpeechRecognition) {
+                    const recognition = new SpeechRecognition();
+                    recognition.continuous = false; 
+                    recognition.interimResults = false;
+                    recognition.lang = 'es-ES';
+
+                    recognition.onresult = (event) => {
+                        const transcript = event.results[0][0].transcript.toLowerCase();
+                        processQuery(transcript);
+                    };
+
+                    recognition.onend = () => {
+                        if (isInitialized && !isSpeakingRef.current && !showSetup) {
+                            setTimeout(startListening, 50);
+                        }
+                    };
+                    recognitionRef.current = recognition;
+                }
+
+                watchdogRef.current = setInterval(() => {
+                    if (isInitialized && !isSpeakingRef.current && !showSetup && status === 'sleeping') {
+                        startListening();
+                    }
+                }, 1500);
+
+                return () => clearInterval(watchdogRef.current);
+            }, [isInitialized, showSetup, status]);
+
+            const processQuery = async (query) => {
+                if (!apiKey || query.trim().length < 2) return;
+                setStatus('thinking');
+                try {
+                    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            contents: [{ parts: [{ text: query }] }],
+                            systemInstruction: { 
+                                parts: [{ text: `Eres Max, un robot infantil y travieso. Eres el mejor amigo de Laura. Empieza con un tag: [LOVE], [ANGRY], [SAD], [WINK], [LAUGH], [CONFUSED], [GLITCH] o [NORMAL]. Sé breve.` }] 
+                            }
+                        })
+                    });
+
+                    const data = await response.json();
+                    const fullText = data.candidates?.[0]?.content?.parts?.[0]?.text || "[NORMAL] ¡Uy! Mi antena falló.";
+                    
+                    const emotionMap = { '[LOVE]': 'love', '[ANGRY]': 'angry', '[SAD]': 'sad', '[WINK]': 'wink', '[LAUGH]': 'laugh', '[CONFUSED]': 'confused', '[GLITCH]': 'glitch', '[NORMAL]': 'normal' };
+                    let detectedEmotion = 'normal';
+                    let cleanText = fullText;
+
+                    for (const [tag, em] of Object.entries(emotionMap)) {
+                        if (fullText.includes(tag)) {
+                            detectedEmotion = em;
+                            cleanText = fullText.replace(tag, "").trim();
+                            break;
+                        }
+                    }
+
+                    setEmotion(detectedEmotion);
+                    speak(cleanText);
+                } catch (err) {
+                    setEmotion('glitch');
+                    speak("¡Rayos Laura! Mi WiFi se fue. ¿Me repites?");
+                }
+            };
+
+            const speak = (text) => {
+                isSpeakingRef.current = true;
+                if (recognitionRef.current) recognitionRef.current.stop();
+                synthRef.current.cancel();
+                
+                const utter = new SpeechSynthesisUtterance(text);
+                utter.lang = 'es-ES';
+                utter.pitch = 2.0; 
+                utter.rate = 1.1;
+
+                utter.onstart = () => setStatus('speaking');
+                utter.onend = () => {
+                    isSpeakingRef.current = false;
+                    setEmotion('normal'); 
+                    setStatus('listening');
+                    setTimeout(startListening, 100);
+                };
+                synthRef.current.speak(utter);
+            };
+
+            const saveKey = () => {
+                localStorage.setItem('max_api_key', apiKey);
+                setShowSetup(false);
+            };
+
+            const startMax = () => {
+                setIsInitialized(true);
+                setStatus('listening');
+                speak("¡Hola Laura! Ya estoy despierto.");
+            };
+
+            return (
+                <div className="flex h-screen w-screen items-center justify-center bg-black overflow-hidden select-none font-sans text-white">
+                    {showSetup && (
+                        <div className="absolute z-[100] inset-0 bg-black flex items-center justify-center p-6">
+                            <div className="bg-zinc-900 p-8 rounded-[40px] border-2 border-pink-500 w-full max-w-md shadow-2xl text-center">
+                                <h2 className="text-xl font-bold mb-6 tracking-widest uppercase">Max Config</h2>
+                                <input type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key de Google" className="w-full p-4 rounded-2xl bg-black border border-zinc-700 text-white mb-6 text-center outline-none focus:border-pink-500" />
+                                <button onClick={saveKey} className="w-full bg-pink-600 font-bold p-4 rounded-2xl">GUARDAR</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {!isInitialized && !showSetup && (
+                        <div className="absolute z-50 inset-0 bg-black flex flex-col items-center justify-center">
+                            <button onClick={startMax} className="p-10 border-4 border-pink-500 rounded-[60px] bg-zinc-900 shadow-2xl active:scale-90 transition-all text-center">
+                                <Play size={80} className="mx-auto mb-4" fill="white" />
+                                <h1 className="text-3xl font-black italic uppercase">Despertar a Max</h1>
+                            </button>
+                        </div>
+                    )}
+
+                    {/* CARA DE MAX */}
+                    <div className={`flex gap-[10vw] transition-all duration-1000 ${status === 'listening' ? 'scale-110' : 'scale-100'}`}>
+                        {/* OJO IZQUIERDO Y DERECHO */}
+                        {[1, 2].map((i) => (
+                            <div key={i} className={`relative w-[25vw] h-[35vh] rounded-[30px] overflow-hidden transition-all duration-500 bg-gradient-to-br from-pink-400 to-pink-800 shadow-[0_0_60px_rgba(255,0,204,0.4)] ${status === 'listening' ? 'from-cyan-400 to-cyan-600 shadow-cyan-500/50' : ''}`}>
+                                <div className={`absolute top-0 w-full bg-black z-20 transition-all duration-200 ${status === 'sleeping' ? 'animate-blink' : 'h-0'}`} />
+                                <div className="flex items-center justify-center gap-1 h-full">
+                                    {status === 'speaking' && [1, 2, 3].map(n => <div key={n} className="w-2 bg-white rounded-full animate-voice" style={{animationDelay: n*0.1+'s'}} />)}
+                                    {emotion === 'love' && <span className="text-[10vh]">💖</span>}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="absolute bottom-10 opacity-30 text-[10px] tracking-widest">MAX ESTÁ ESCUCHANDO...</div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
